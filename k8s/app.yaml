@@ -35,6 +35,11 @@ spec:
       labels:
         app.kubernetes.io/name: ecomarket
         app.kubernetes.io/part-of: ecomarket
+      # Observabilidad: Prometheus descubre estos pods solo y los consulta cada 15 s
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /actuator/prometheus
     spec:
       automountServiceAccountToken: false
       securityContext:

@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoreo
+  labels:
+    app.kubernetes.io/part-of: ecomarket
+    # Las imágenes de Prometheus, Loki, Alloy y Grafana no están preparadas para el perfil "restricted"
+    # (escriben en rutas propias). Se exige "baseline" y se avisa de lo que falte para "restricted".
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
