@@ -207,18 +207,47 @@ En los tres primeros casos los jobs siguientes (`imagen` y los despliegues) qued
 
 ### Evidencias
 
-Completar con los enlaces de las ejecuciones reales:
+**Demostraciones con falla inyectada** (ejecución manual en `main`; en todas, `imagen` y los despliegues quedaron omitidos):
 
-| Demostración | Enlace | Resultado esperado |
-|--------------|--------|--------------------|
-| `demo_falla = cobertura` | _[enlace]_ | Job de pruebas en rojo, imagen omitida |
-| `demo_falla = vulnerabilidad` | _[enlace]_ | Job de seguridad en rojo, imagen omitida |
-| `demo_falla = auditoria` | _[enlace]_ | Job de cumplimiento en rojo, imagen omitida |
-| Rollback por `simular_fallo` | _[enlace]_ | Producción vuelve a la versión anterior |
-| Despliegue exitoso con reporte de observabilidad | _[enlace]_ | Summary con métricas y artefacto `observabilidad-*` |
-| Dashboard de Grafana (capturas) | `docs/evidencias/` | Disponibilidad, errores, CPU/memoria, CI/CD, logs |
-| Protección de ramas (captura de *Settings › Branches*) | `docs/evidencias/` | Reglas activas en `main` y `develop` |
-| SonarQube Cloud (captura del Quality Gate) | `docs/evidencias/` | Gate aprobado |
+| Demostración | Ejecución | Job que falló |
+|--------------|-----------|---------------|
+| `demo_falla = cobertura` | [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195570564](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195570564) | Pruebas unitarias, integración y cobertura (JaCoCo bajo 80 %) |
+| `demo_falla = vulnerabilidad` | [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195674691](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195674691) | Análisis de seguridad (Snyk) |
+| `demo_falla = auditoria` | [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195846585](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195846585) | Auditoría de cumplimiento y políticas |
+| `simular_fallo` (rollback) | _[enlace pendiente]_ | Producción vuelve a la versión anterior |
+
+**Bloqueos reales durante el desarrollo** (no fueron simulados):
+
+| Qué ocurrió | Ejecución | Cómo se resolvió |
+|-------------|-----------|------------------|
+| Snyk detuvo el pull request #18 por 4 vulnerabilidades altas en Spring 7.0.10 | [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46176852280](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46176852280) | Actualización a Spring Boot 4.1.3 |
+| El Quality Gate de SonarQube Cloud detuvo `develop`: 10 avisos de seguridad por acciones de GitHub sin fijar por hash (nota C, se exige A) | [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46181615770](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46181615770) | PR #19: acciones de terceros fijadas por hash y control de auditoría CAL-06 |
+
+**Despliegue exitoso a producción con monitoreo:** [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46191257090](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46191257090). En su *Summary* y en el artefacto `observabilidad-*` quedan las mediciones reales: 5 de 5 instancias leídas por Prometheus, autoescalado de 2 a 5 réplicas, 9.712 peticiones con 0 errores 5xx, 25 paneles de dashboard cargados, 256 líneas de log recibidas en Loki y 33 s de tiempo de despliegue.
+
+#### Capturas
+
+SonarQube Cloud detiene el pipeline (Quality Gate fallido por la condición *Security Rating*):
+
+![Quality Gate fallido](evidencias/sonar-quality-gate-fallido.png)
+
+Causa: avisos de seguridad por acciones de terceros sin fijar por hash de commit:
+
+![Avisos de seguridad de Sonar](evidencias/sonar-avisos-seguridad.png)
+
+Dashboard de Grafana, disponibilidad e instancias:
+
+![Disponibilidad](evidencias/grafana-disponibilidad.png)
+
+Dashboard de Grafana bajo carga: tráfico por código HTTP y por endpoint, latencia p95/p99 y 5 instancias activas tras el autoescalado:
+
+![Tráfico y errores bajo carga](evidencias/grafana-trafico-y-errores.png)
+
+Dashboard de Grafana, recursos y sección del pipeline. **Nota:** en el entorno local, la sección "Pipeline CI/CD" muestra valores de ejemplo que publica `scripts/observabilidad-local.sh`; los valores reales de cada ejecución están en el reporte del pipeline citado arriba.
+
+![Recursos y pipeline](evidencias/grafana-recursos-y-pipeline.png)
+
+**Pendientes por agregar:** captura de *Settings › Branches* (protección de ramas), del Quality Gate de Sonar aprobado, de las alertas de Prometheus y del panel de logs, además del enlace de la demostración de rollback.
 
 ## 8. Limitaciones conocidas
 
