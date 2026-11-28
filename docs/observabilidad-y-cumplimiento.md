@@ -247,7 +247,19 @@ Dashboard de Grafana, recursos y sección del pipeline. **Nota:** en el entorno 
 
 ![Recursos y pipeline](evidencias/grafana-recursos-y-pipeline.png)
 
-**Pendientes por agregar:** captura de *Settings › Branches* (protección de ramas), del Quality Gate de Sonar aprobado, de las alertas de Prometheus y del panel de logs.
+SonarQube Cloud en `main`: Quality Gate aprobado (cobertura 87 %, duplicación 0 %). El gate evalúa el código nuevo; el panel de código completo todavía muestra 7 avisos de seguridad abiertos, pendientes de revisar:
+
+![Quality Gate aprobado](evidencias/sonar-quality-gate-aprobado.png)
+
+Protección de ramas en GitHub (*Settings › Branches*): reglas activas en `main` y `develop`:
+
+![Protección de ramas](evidencias/github-proteccion-ramas.png)
+
+Prometheus evaluando las reglas de alerta con datos reales: `EcoMarketLatenciaP95Alta` en estado *pending* (p95 de 3,14 s durante la prueba de carga; pasa a *firing* tras 5 minutos sostenidos):
+
+![Alerta de latencia en Prometheus](evidencias/prometheus-alerta-latencia.png)
+
+**Pendientes por agregar:** captura del panel de logs y de la alerta de errores en logs.
 
 ## 8. Limitaciones conocidas
 
