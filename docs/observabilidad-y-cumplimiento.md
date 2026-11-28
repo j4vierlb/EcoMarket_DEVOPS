@@ -166,6 +166,7 @@ Cada control declara severidad y una norma de referencia (OWASP, CIS Docker/Kube
 | CAL-03 | Media | El pipeline declara permisos mínimos |
 | CAL-04 | Media | Monitoreo configurado (métricas, probes, dashboard) |
 | CAL-05 | Baja | Existe guía de contribución y Dependabot |
+| CAL-06 | Alta | Las acciones de terceros del pipeline están fijadas por hash de commit (cadena de suministro) |
 | GH-MAIN-01 / GH-DEV-01 | Crítica | `main` y `develop` tienen protección de rama |
 | GH-*-02..04 | Alta/Media | Exigen PR con revisión, checks del pipeline y prohíben force push (requiere `AUDIT_TOKEN`) |
 
