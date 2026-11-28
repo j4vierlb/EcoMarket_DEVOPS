@@ -13,6 +13,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CLUSTER=ecomarket-obs
 CTX="kind-${CLUSTER}"
+# Puerto local para hablar con la API. No usar 8080: suele estar ocupado por otras aplicaciones (p. ej. otro proyecto en Docker)
+PUERTO_API=18080
 K="kubectl --context ${CTX}"
 
 subir() {
@@ -59,33 +61,39 @@ abrir() {
 }
 
 carga() {
-  $K -n ecomarket port-forward svc/ecomarket 8080:80 >/dev/null 2>&1 &
-  PF=$!; sleep 3
-  echo "Generando tráfico durante 3 minutos (Ctrl+C para detener)..."
+  $K -n ecomarket port-forward svc/ecomarket ${PUERTO_API}:80 >/dev/null 2>&1 &
+  PF=$!
+  trap 'kill $PF 2>/dev/null' EXIT
+  sleep 3
+  echo "Generando tráfico durante 3 minutos con 24 clientes en paralelo (Ctrl+C para detener)..."
   FIN=$(( $(date +%s) + 180 ))
-  while [ "$(date +%s)" -lt "$FIN" ]; do
-    for _ in $(seq 1 8); do
-      curl -s -o /dev/null -X POST localhost:8080/api/usuarios -H 'Content-Type: application/json' \
-        -d "{\"nombre\":\"Carga\",\"correo\":\"c$RANDOM$RANDOM@carga.cl\",\"contrasena\":\"segura123\"}" &
-    done
-    curl -s -o /dev/null localhost:8080/api/productos
-    wait
+  PIDS=()
+  # Cada alta de usuario cifra la contraseña con BCrypt, que consume CPU: así se ve subir la CPU y escalar el HPA
+  for w in $(seq 1 24); do
+    ( n=0
+      while [ "$(date +%s)" -lt "$FIN" ]; do
+        n=$((n + 1))
+        curl -s -o /dev/null -X POST localhost:${PUERTO_API}/api/usuarios -H 'Content-Type: application/json' \
+          -d "{\"nombre\":\"Carga\",\"correo\":\"c${w}x${n}$RANDOM@carga.cl\",\"contrasena\":\"segura123\"}"
+        [ $((n % 5)) -eq 0 ] && curl -s -o /dev/null localhost:${PUERTO_API}/api/productos
+      done ) &
+    PIDS+=($!)
   done
-  kill $PF 2>/dev/null || true
-  echo "Observa cómo sube la CPU y el HPA agrega réplicas: kubectl --context ${CTX} -n ecomarket get hpa -w"
+  wait "${PIDS[@]}"   # espera solo a los clientes, no al túnel de kubectl
+  echo "Carga terminada. Observa la CPU y las réplicas: kubectl --context ${CTX} -n ecomarket get hpa"
 }
 
 error() {
-  $K -n ecomarket port-forward svc/ecomarket 8080:80 >/dev/null 2>&1 &
+  $K -n ecomarket port-forward svc/ecomarket ${PUERTO_API}:80 >/dev/null 2>&1 &
   PF=$!; sleep 3
   for _ in $(seq 1 30); do
-    curl -s -o /dev/null localhost:8080/api/productos/999999                                   # 404
-    curl -s -o /dev/null -X POST localhost:8080/api/productos -H 'Content-Type: application/json' -d '{"nombre":""}'  # 400
+    curl -s -o /dev/null localhost:${PUERTO_API}/api/productos/999999                                   # 404
+    curl -s -o /dev/null -X POST localhost:${PUERTO_API}/api/productos -H 'Content-Type: application/json' -d '{"nombre":""}'  # 400
   done
   # Un error real del servidor (5xx): se detiene MySQL un momento
   $K -n ecomarket scale statefulset/mysql --replicas=0
   sleep 20
-  for _ in $(seq 1 20); do curl -s -o /dev/null localhost:8080/api/productos; sleep 1; done
+  for _ in $(seq 1 20); do curl -s -o /dev/null localhost:${PUERTO_API}/api/productos; sleep 1; done
   $K -n ecomarket scale statefulset/mysql --replicas=1
   kill $PF 2>/dev/null || true
   echo "MySQL se está recuperando. Mira el panel de errores, los logs y las alertas (Prometheus > Alerts)."

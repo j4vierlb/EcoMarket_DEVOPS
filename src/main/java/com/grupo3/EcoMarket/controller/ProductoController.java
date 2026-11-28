@@ -1,5 +1,6 @@
 package com.grupo3.EcoMarket.controller;
 
+import com.grupo3.EcoMarket.dto.ProductoRequest;
 import com.grupo3.EcoMarket.model.Producto;
 import com.grupo3.EcoMarket.service.ProductoService;
 import jakarta.validation.Valid;
@@ -30,13 +31,13 @@ public class ProductoController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Producto guardar(@Valid @RequestBody Producto producto) {
-        return service.crear(producto);
+    public Producto guardar(@Valid @RequestBody ProductoRequest solicitud) {
+        return service.crear(solicitud.aEntidad());
     }
 
     @PutMapping("/{id}")
-    public Producto actualizar(@PathVariable Long id, @Valid @RequestBody Producto producto) {
-        return service.actualizar(id, producto);
+    public Producto actualizar(@PathVariable Long id, @Valid @RequestBody ProductoRequest solicitud) {
+        return service.actualizar(id, solicitud.aEntidad());
     }
 
     @DeleteMapping("/{id}")

@@ -1,5 +1,6 @@
 package com.grupo3.EcoMarket.controller;
 
+import com.grupo3.EcoMarket.dto.UsuarioRequest;
 import com.grupo3.EcoMarket.model.Usuario;
 import com.grupo3.EcoMarket.service.UsuarioService;
 import jakarta.validation.Valid;
@@ -30,13 +31,13 @@ public class UsuarioController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Usuario crearUsuario(@Valid @RequestBody Usuario usuario) {
-        return usuarioService.crearUsuario(usuario);
+    public Usuario crearUsuario(@Valid @RequestBody UsuarioRequest solicitud) {
+        return usuarioService.crearUsuario(solicitud.aEntidad());
     }
 
     @PutMapping("/{id}")
-    public Usuario actualizarUsuario(@PathVariable Long id, @Valid @RequestBody Usuario usuario) {
-        return usuarioService.actualizarUsuario(id, usuario);
+    public Usuario actualizarUsuario(@PathVariable Long id, @Valid @RequestBody UsuarioRequest solicitud) {
+        return usuarioService.actualizarUsuario(id, solicitud.aEntidad());
     }
 
     @DeleteMapping("/{id}")
