@@ -247,7 +247,7 @@ Dashboard de Grafana, recursos y sección del pipeline. **Nota:** en el entorno 
 
 ![Recursos y pipeline](evidencias/grafana-recursos-y-pipeline.png)
 
-SonarQube Cloud en `main`: Quality Gate aprobado (cobertura 87 %, duplicación 0 %). El gate evalúa el código nuevo; el panel de código completo todavía muestra 7 avisos de seguridad abiertos, pendientes de revisar:
+SonarQube Cloud en `main`: Quality Gate aprobado (cobertura 87 %, duplicación 0 %). El gate evalúa el código nuevo; el panel de código completo mostraba además 7 avisos de seguridad abiertos (6 por recibir entidades de base de datos como cuerpo de las peticiones y 1 por CORS abierto a cualquier origen). Se corrigieron con objetos de solicitud (DTO) que impiden fijar el `id` desde el cliente y con CORS restringido a orígenes configurables (`ECOMARKET_CORS_ALLOWED_ORIGINS`), con pruebas en `SeguridadApiIT`:
 
 ![Quality Gate aprobado](evidencias/sonar-quality-gate-aprobado.png)
 
