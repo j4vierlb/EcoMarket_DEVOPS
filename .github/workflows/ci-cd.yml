@@ -181,7 +181,7 @@ jobs:
           fi
 
       - name: Instalar Snyk CLI
-        uses: snyk/actions/setup@v1
+        uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04  # v1
 
       # Demostración (solo ejecución manual): una dependencia con una vulnerabilidad crítica conocida (Log4Shell)
       - name: Inyectar falla de demostración (dependencia vulnerable)
@@ -292,13 +292,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Configurar Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
 
       # Etiquetas para trazabilidad: sha-<commit>, nombre de la rama y "latest" solo en main.
       # También agrega etiquetas OCI con el commit, la fecha y la URL del repositorio.
       - name: Calcular etiquetas y metadatos
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6
         with:
           images: ${{ env.IMAGEN }}
           tags: |
@@ -308,7 +308,7 @@ jobs:
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
 
       - name: Construir imagen
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
         with:
           context: .
           load: true
@@ -335,7 +335,7 @@ jobs:
 
       # Bloqueo: vulnerabilidades críticas en la imagen (sistema base + librerías) detienen el pipeline
       - name: Instalar Snyk CLI
-        uses: snyk/actions/setup@v1
+        uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04  # v1
 
       - name: Escanear imagen (Snyk Container)
         id: escaneo
@@ -353,7 +353,7 @@ jobs:
       # Solo se publica la imagen exacta que pasó las pruebas y el escaneo, y solo en push a develop/main
       - name: Iniciar sesión en GitHub Container Registry
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -373,7 +373,7 @@ jobs:
       # SBOM: inventario de todos los componentes de la imagen (sistema, JRE y librerías)
       - name: Generar SBOM de la imagen
         if: github.event_name != 'pull_request'
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
         with:
           image: ${{ steps.publicar.outputs.imagen }}
           format: spdx-json
@@ -434,7 +434,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Iniciar sesión en GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -510,7 +510,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Iniciar sesión en GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -518,7 +518,7 @@ jobs:
 
       # Clúster Kubernetes efímero que simula el entorno cloud de producción
       - name: Crear clúster Kubernetes (kind)
-        uses: helm/kind-action@v1.15.1
+        uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa  # v1.15.1
         with:
           cluster_name: ecomarket
 

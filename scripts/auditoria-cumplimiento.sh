@@ -127,6 +127,13 @@ pipeline_permisos_minimos() {
     ! grep -qE 'permissions:\s*write-all' .github/workflows/ci-cd.yml
 }
 
+acciones_fijadas_por_sha() {
+  # Toda acción de terceros (no "actions/" ni "github/") debe fijarse por hash de commit completo, no por etiqueta
+  ! grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' .github/workflows/*.yml |
+    grep -vE 'uses:[[:space:]]+(actions|github)/' |
+    grep -vE '@[0-9a-f]{40}([[:space:]]|$)' | grep -q .
+}
+
 observabilidad_configurada() {
   grep -q 'micrometer-registry-prometheus' pom.xml &&
     grep -q 'prometheus.io/scrape' k8s/app.yaml &&
@@ -162,6 +169,8 @@ comprobar CAL-02 ALTA "NIST SSDF PW.7 · OWASP SAMM" "El pipeline bloquea ante v
   "ci-cd.yml no define los umbrales de Snyk o la dependencia entre etapas" -- pipeline_con_bloqueos
 comprobar CAL-03 MEDIA "NIST SSDF PO.5 · ISO 27001 A.8.2" "El pipeline declara permisos mínimos para el token" \
   "ci-cd.yml no declara 'permissions:' a nivel de workflow o usa write-all" -- pipeline_permisos_minimos
+comprobar CAL-06 ALTA "OWASP CI/CD-SEC-3 · NIST SSDF PS.1" "Las acciones de terceros del pipeline están fijadas por hash de commit" \
+  "Hay una acción de terceros referenciada por etiqueta (@vX) en lugar de su hash SHA" -- acciones_fijadas_por_sha
 comprobar CAL-04 MEDIA "ISO 27001 A.8.15/A.8.16" "Monitoreo configurado: métricas, probes, dashboard y logs" \
   "Falta el registro Prometheus, la anotación de scraping, las probes o el dashboard" -- observabilidad_configurada
 comprobar CAL-05 BAJA "ISO 27001 A.5.37" "Existe documentación de contribución y actualización automática de dependencias" \
