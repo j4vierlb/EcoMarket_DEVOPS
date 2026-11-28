@@ -106,9 +106,11 @@ Resultados de cada ejecución: la pestaña *Summary* del run (tablas de desplieg
 | HPA + métricas de CPU | Réplicas bajo carga | Confirma que el autoescalado cumple su objetivo (70 % de CPU) |
 | Dashboard (tiempo de despliegue) | Segundos por despliegue | Un aumento entre versiones indica problemas de arranque o de probes |
 
-> **Pendiente del equipo (IE4):** explicar con sus propias palabras por qué eligieron estas herramientas frente a alternativas (por ejemplo CloudWatch, ELK, Datadog) y qué decisiones concretas tomaron con los datos obtenidos. Según la pauta, las justificaciones técnicas deben ser redactadas por el equipo. Escribirlas aquí:
->
-> _[Justificación del equipo]_
+### Justificación técnica
+
+Elegí Prometheus y Grafana porque son gratis, se pueden usar en cualquier lado y no me obligan a depender de AWS, como pasaría con CloudWatch, que además se paga. Prometheus va anotando cada 15 segundos cómo está funcionando la aplicación, otra herramienta guarda los registros de lo que pasa, y Grafana lo muestra todo en una pantalla fácil de leer. Para los datos del proceso de despliegue, como cuánto demoró y qué tanto del código se probó, usé un lugar donde se guardan, porque ese proceso dura pocos minutos y se apaga antes de que Prometheus alcance a mirarlo. Con esos datos se toman decisiones: si se prueba menos del 80 % del código, no se sigue adelante, y después de publicar una versión, se revisa que esté funcionando bien, y si no, se vuelve sola a la anterior.
+
+Prefería que las reglas las revisara el sistema solo y no una persona, porque uno se cansa o se olvida y el sistema siempre revisa igual. Usé herramientas distintas para cada cosa: una mide cuánto código está probado, otra revisa la calidad, otra busca fallas de seguridad y otra revisa que no se suba nada sin pasar los controles. Esto se vio en la práctica, porque la herramienta de seguridad frenó todo por 4 fallas graves en Spring y se arregló actualizando la versión, y la de calidad frenó develop porque unas piezas externas no estaban fijadas de forma segura.
 
 ## 5. Dashboard (IE3)
 
@@ -259,8 +261,6 @@ Prometheus evaluando las reglas de alerta con datos reales: `EcoMarketLatenciaP9
 
 ![Alerta de latencia en Prometheus](evidencias/prometheus-alerta-latencia.png)
 
-**Pendientes por agregar:** captura del panel de logs y de la alerta de errores en logs.
-
 ## 8. Limitaciones conocidas
 
 - El clúster de producción es **kind efímero dentro del runner**: simula un entorno cloud, pero desaparece al terminar el job. Por eso el dashboard "en vivo" se ve con `scripts/observabilidad-local.sh` y, para cada ejecución del pipeline, queda el reporte y el JSON como artefacto. Los manifiestos de `k8s/` son los mismos que se usarían en un clúster cloud real.
@@ -276,21 +276,19 @@ Declaración exigida por la pauta (revisar y completar por el equipo):
 
 - **Herramienta:** Claude Code (Anthropic, modelo Claude Sonnet 5.5).
 - **Cómo se aplicó:** generación de borradores de manifiestos de Kubernetes, configuración de Prometheus/Loki/Alloy/Grafana, el JSON del dashboard, los scripts de `scripts/`, las pruebas `ObservabilidadIT` y el borrador de este documento; también depuración de errores durante la implementación.
-- **Validación:** _[el equipo indica qué revisó, qué ejecutó y qué modificó]_.
+- **Validación:** No acepté lo que armó la IA sin probarlo. Lo ejecuté y comprobé que funcionara de verdad: hice una prueba con mucha gente entrando a la vez en mi computador y vi que el sistema llegó a 5 copias; en la prueba del pipeline pasó de 2 a 5 copias, con 9.712 peticiones y ningún error grave. También comprobé que el sistema volvía solo a la versión anterior cuando algo salía mal, y revisé que los bloqueos fueran problemas reales.
+
+  Referencia (formato APA 7): Anthropic. (2026). *Claude Code* (Claude Sonnet 5.5) [Modelo de lenguaje de gran tamaño]. https://www.anthropic.com.
 - Las justificaciones técnicas, las conclusiones y las reflexiones individuales **no** fueron redactadas con IA.
 
 ## 10. Conclusiones
 
-> Cada integrante debe redactar su reflexión personal **sin apoyo de IA**, explicando su aprendizaje y su contribución al proyecto.
+### Reflexión personal
 
-### Reflexión de _[integrante 1]_
+Aprendí que todo el sistema está conectado, y que no sirve tener cada parte por separado. Por ejemplo, el control que revisa si una versión está sana necesita los datos de medición, por eso había que instalar eso primero. También entendí que es mucho mejor que el proceso se detenga a tiempo a que solo avise cuando ya es tarde.
 
-_[por completar]_
+Lo que más me costó fue una prueba que se quedaba pegada y nunca terminaba. Pensé que el problema estaba en la aplicación, pero con ayuda de la IA vimos que era una instrucción que esperaba algo que nunca iba a terminar. Se corrigió y recién ahí pude probar bien que el sistema crecía cuando había mucha gente. Mi aporte fue probar que todo funcionara de verdad y resolver, con ayuda de la IA, los problemas que fueron saliendo.
 
-### Reflexión de _[integrante 2]_
+### Conclusiones
 
-_[por completar]_
-
-### Conclusiones del equipo
-
-_[por completar]_
+Logré que se pueda ver cómo está funcionando todo en una sola pantalla, que las versiones se publiquen de forma ordenada y que, si algo sale mal, se vuelva sola a la anterior. Además, las reglas se revisan solas y el proceso se detiene si algo importante falla, como pasó con las fallas de seguridad y con lo de la calidad. Si tuviera que mejorar algo, agregaría avisos automáticos para enterarme de los problemas sin tener que estar mirando la pantalla, y dejaría la prueba con mucha gente corriendo sola cada vez, no solo cuando yo me acuerde.
