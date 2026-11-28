@@ -1,0 +1,254 @@
+# Observabilidad y cumplimiento — Evaluación Parcial 3
+
+Este documento describe cómo el pipeline CI/CD de EcoMarket incorpora monitoreo, métricas, dashboards y validación de cumplimiento, y dónde está cada pieza en el repositorio.
+
+## 1. Mapa de la pauta
+
+| Indicador | Qué se pide | Dónde está |
+|-----------|-------------|------------|
+| IE1 | Monitoreo de logs, métricas, errores y disponibilidad | [`k8s/observabilidad/`](../k8s/observabilidad) (Prometheus, Loki, Alloy), [`application.properties`](../src/main/resources/application.properties) |
+| IE2 | Despliegue orquestado con monitoreo automatizado | Job `despliegue-produccion` de [`ci-cd.yml`](../.github/workflows/ci-cd.yml), [`k8s/app.yaml`](../k8s/app.yaml) |
+| IE3 | Dashboard con métricas del pipeline y del sistema | [`k8s/observabilidad/dashboards/ecomarket.json`](../k8s/observabilidad/dashboards/ecomarket.json), [`scripts/publicar-metricas-ci.sh`](../scripts/publicar-metricas-ci.sh) |
+| IE4 | Documentar la integración y la toma de decisiones | Este documento (secciones 4 y 6) |
+| IE5 | Políticas de cumplimiento automatizadas | [`scripts/auditoria-cumplimiento.sh`](../scripts/auditoria-cumplimiento.sh), JaCoCo, Snyk, SonarQube Cloud, protección de ramas |
+| IE6 | El pipeline se detiene ante fallas críticas | Sección 7 de este documento |
+
+## 2. Arquitectura
+
+```mermaid
+flowchart LR
+    subgraph CI["GitHub Actions"]
+        T[Pruebas + JaCoCo + SonarQube Cloud] --> I[Imagen]
+        S[Snyk] --> I
+        C[Auditoría de cumplimiento] --> I
+        I --> D[Despliegue en Kubernetes]
+    end
+    D -->|publica tiempo de despliegue,<br/>cobertura y pruebas| PG[Pushgateway]
+    subgraph K8S["Clúster Kubernetes"]
+        subgraph ECO["namespace ecomarket"]
+            A[API EcoMarket x2..5<br/>/actuator/prometheus] --- DB[(MySQL)]
+        end
+        subgraph MON["namespace monitoreo"]
+            P[Prometheus<br/>reglas de alerta] --> G[Grafana<br/>dashboard]
+            PG --> P
+            AL[Alloy] --> L[Loki] --> G
+        end
+        A -->|métricas cada 15 s| P
+        A -->|logs JSON vía API de Kubernetes| AL
+    end
+    P -->|puerta de calidad post-despliegue| D
+```
+
+## 3. Monitoreo (IE1)
+
+### Qué se mide y de dónde sale
+
+| Señal | Fuente | Métrica / consulta | Dónde se ve |
+|-------|--------|--------------------|-------------|
+| Disponibilidad | Prometheus (`up`) | `up{job="ecomarket"}` | Panel "Instancias activas", "Disponibilidad (1 h)", "Estado por instancia" |
+| Uso de la API | Micrometer | `http_server_requests_seconds_count` por endpoint y método | "Peticiones por segundo", "Peticiones por endpoint" |
+| Errores HTTP | Micrometer | mismo contador, filtrado por `status=~"4.."` / `"5.."` | "Tasa de errores 5xx", "Respuestas 4xx / 5xx" |
+| Latencia | Micrometer | `http_server_requests_seconds_bucket` (histograma) | "Latencia p95 y p99" |
+| CPU y memoria | Micrometer (JVM) | `process_cpu_usage`, `jvm_memory_used_bytes` | "CPU por instancia", "Memoria heap por instancia" |
+| Hilos y conexiones a BD | Micrometer | `jvm_threads_live_threads`, `hikaricp_connections_*` | "Hilos de la JVM", "Conexiones a la base de datos" |
+| Errores registrados | Logback + Micrometer | `logback_events_total{level="error"}` | "Errores y advertencias registrados en logs" |
+| Logs | Alloy → Loki | `{namespace="ecomarket", app="ecomarket"}` | Sección "Logs de la aplicación" |
+
+Los logs de la API en Kubernetes se emiten en JSON (formato ECS, variable `LOGGING_STRUCTURED_FORMAT_CONSOLE` en [`configmap.yaml`](../k8s/configmap.yaml)), de modo que Loki puede filtrar por nivel (`| json | log_level="ERROR"`).
+
+### Alertas
+
+Definidas en el ConfigMap `prometheus-config` ([`prometheus.yaml`](../k8s/observabilidad/prometheus.yaml)). No hay Alertmanager: las alertas se ven en Prometheus (pestaña *Alerts*) y en el panel "Alertas activas".
+
+| Alerta | Condición | Severidad |
+|--------|-----------|-----------|
+| `EcoMarketInstanciaCaida` | Una instancia sin responder 1 min | critical |
+| `EcoMarketSinInstancias` | Ninguna instancia disponible 1 min | critical |
+| `EcoMarketTasaErrores5xxAlta` | Más de 5 % de respuestas 5xx durante 2 min | critical |
+| `EcoMarketErroresEnLogs` | Líneas ERROR en los últimos 5 min | warning |
+| `EcoMarketLatenciaP95Alta` | p95 mayor a 1 s durante 5 min | warning |
+| `EcoMarketCPUAlta` | CPU media mayor a 80 % durante 5 min | warning |
+| `EcoMarketMemoriaHeapAlta` | Heap mayor a 90 % del máximo durante 5 min | warning |
+
+### Seguridad del monitoreo
+
+- El endpoint `/actuator/prometheus` es accesible solo dentro del clúster; en staging, nginx lo bloquea hacia el exterior ([`nginx.conf`](../docker/nginx/nginx.conf)).
+- Prometheus y Alloy solo tienen permiso (Role) para leer pods del namespace `ecomarket`, no del clúster completo.
+- Grafana exige usuario y contraseña; la contraseña se genera aleatoriamente en cada despliegue del pipeline.
+- Los errores inesperados devuelven un 500 sin detalles internos y se registran con nivel ERROR ([`GlobalExceptionHandler`](../src/main/java/com/grupo3/EcoMarket/exception/GlobalExceptionHandler.java)).
+
+## 4. Despliegue orquestado e integración en el pipeline (IE2, IE4)
+
+El job `despliegue-produccion` crea un clúster Kubernetes efímero con kind y ejecuta, en este orden:
+
+| Paso | Qué hace | Aporte a la observabilidad |
+|------|----------|----------------------------|
+| 1 | Crea el clúster y `metrics-server` | Permite al HPA leer CPU |
+| 2 | Despliega el stack de `k8s/observabilidad/` y espera a que esté listo | El monitoreo existe **antes** que la API, así que ve el primer pod |
+| 3 | Despliega la versión anterior y luego actualiza a la nueva (rolling update) | Prometheus descubre cada pod por su anotación `prometheus.io/scrape` |
+| 4 | Verifica el despliegue: rollout, prueba de humo y **puerta de calidad con datos de Prometheus** ([`verificar-slo.sh`](../scripts/verificar-slo.sh)) | Si falta una réplica o hay errores 5xx, se revierte automáticamente |
+| 5 | Mide el tiempo de despliegue | Métrica `ecomarket_ci_deploy_duration_seconds` |
+| 6 | Prueba de carga y autoescalado | Genera datos reales de CPU, latencia y réplicas |
+| 7 | Publica las métricas del pipeline en el Pushgateway y genera el reporte ([`reporte-observabilidad.sh`](../scripts/reporte-observabilidad.sh)) | Verifica que Prometheus lee la API, que el dashboard se cargó y que Loki recibe logs |
+
+Resultados de cada ejecución: la pestaña *Summary* del run (tablas de despliegue y observabilidad) y el artefacto `observabilidad-<commit>` (consultas, reglas de alerta, targets y el JSON del dashboard cargado en Grafana).
+
+### Herramienta → dato → decisión
+
+| Herramienta | Dato que produce | Decisión que habilita |
+|-------------|------------------|-----------------------|
+| JaCoCo | Cobertura de líneas | Menos de 80 %: el pipeline se detiene; no se construye imagen |
+| SonarQube Cloud | Bugs, vulnerabilidades, duplicación, Quality Gate | Quality Gate en rojo: el pipeline se detiene |
+| Snyk (dependencias, código, imagen) | Vulnerabilidades por severidad | Alta o crítica: el pipeline se detiene |
+| Auditoría de cumplimiento | Estado de cada control de política | Control crítico o alto incumplido: el pipeline se detiene |
+| Prometheus (`verificar-slo.sh`) | Réplicas vivas y errores 5xx tras el despliegue | Falla: rollback automático |
+| Prometheus (alertas) | CPU, memoria, latencia, errores | Orientan si escalar, revertir o investigar |
+| HPA + métricas de CPU | Réplicas bajo carga | Confirma que el autoescalado cumple su objetivo (70 % de CPU) |
+| Dashboard (tiempo de despliegue) | Segundos por despliegue | Un aumento entre versiones indica problemas de arranque o de probes |
+
+> **Pendiente del equipo (IE4):** explicar con sus propias palabras por qué eligieron estas herramientas frente a alternativas (por ejemplo CloudWatch, ELK, Datadog) y qué decisiones concretas tomaron con los datos obtenidos. Según la pauta, las justificaciones técnicas deben ser redactadas por el equipo. Escribirlas aquí:
+>
+> _[Justificación del equipo]_
+
+## 5. Dashboard (IE3)
+
+Archivo: [`ecomarket.json`](../k8s/observabilidad/dashboards/ecomarket.json). Se publica como ConfigMap y Grafana lo carga solo al arrancar (*provisioning*), por lo que cada despliegue del pipeline deja el dashboard operativo sin pasos manuales.
+
+| Sección | Paneles |
+|---------|---------|
+| Disponibilidad | Instancias activas, disponibilidad 1 h, tiempo en línea, alertas activas, estado por instancia |
+| Tráfico y errores | Peticiones por segundo por código, tasa 5xx, latencia p95/p99, errores en logs, respuestas 4xx/5xx, peticiones por endpoint |
+| Uso de recursos | CPU, memoria heap, réplicas, hilos, conexiones a BD |
+| Pipeline CI/CD | Resultado, **tiempo de despliegue**, **cobertura de pruebas**, pruebas ejecutadas y fallidas, último despliegue, versión desplegada (commit, ejecución, autor) |
+| Logs | Líneas por nivel y visor de logs (Loki) |
+
+Cada panel incluye una descripción (ícono de información) que indica qué decisión apoya.
+
+**Cómo verlo:**
+
+```bash
+scripts/observabilidad-local.sh subir    # clúster kind local con la API y el monitoreo (requiere Docker y kind)
+scripts/observabilidad-local.sh abrir    # Grafana en http://localhost:3000 (admin / admin)
+scripts/observabilidad-local.sh carga    # 3 minutos de tráfico: CPU, latencia y autoescalado
+scripts/observabilidad-local.sh error    # errores 4xx/5xx para ver logs y alertas
+scripts/observabilidad-local.sh bajar    # elimina el clúster
+```
+
+## 6. Políticas de cumplimiento (IE5)
+
+| Política | Herramienta | Dónde se aplica | Acción |
+|----------|-------------|-----------------|--------|
+| Cobertura mínima de 80 % | JaCoCo (`pom.xml`) | Job `pruebas` | Falla el build |
+| Quality Gate de calidad | SonarQube Cloud | Job `pruebas` | Falla el job si el gate no se cumple |
+| Sin vulnerabilidades altas/críticas | Snyk (dependencias, código, imagen) | Jobs `seguridad` e `imagen` | Falla el job |
+| Políticas de seguridad y configuración | [`auditoria-cumplimiento.sh`](../scripts/auditoria-cumplimiento.sh) | Job `cumplimiento` | Falla si hay controles críticos o altos incumplidos |
+| Ramas `main` y `develop` protegidas | Branch protection (GitHub) | Repositorio | Impide push directo; exige PR, revisión y pipeline en verde |
+| Dependencias actualizadas | Dependabot | Repositorio | Abre PRs semanales |
+| Secretos fuera del código | Secret scanning + control SEC-02 | Repositorio y job `cumplimiento` | Bloquea el push / falla la auditoría |
+| Procedencia de la imagen | SBOM y atestaciones firmadas | Job `imagen` | Trazabilidad commit → imagen |
+
+### Controles de la auditoría
+
+Cada control declara severidad y una norma de referencia (OWASP, CIS Docker/Kubernetes, ISO/IEC 27001:2022 Anexo A, NIST SSDF). Son referencias de buenas prácticas: el script no certifica cumplimiento normativo.
+
+| ID | Severidad | Control |
+|----|-----------|---------|
+| SEC-01 | Crítica | La imagen Docker no se ejecuta como root |
+| SEC-02 | Crítica | No hay secretos, claves privadas ni `.env` en el código versionado |
+| SEC-03 | Alta | Las imágenes base usan versión fija |
+| SEC-04 | Alta | Los contenedores impiden la escalada de privilegios |
+| SEC-05 | Alta | Todos los contenedores declaran límites de CPU y memoria |
+| SEC-06 | Alta | El namespace exige el perfil Pod Security `restricted` |
+| SEC-07 | Media | Existe NetworkPolicy para la base de datos |
+| SEC-08 | Media | Los manifiestos no usan `:latest` |
+| CAL-01 | Alta | La cobertura mínima exigida es al menos 80 % |
+| CAL-02 | Alta | El pipeline bloquea por vulnerabilidades y encadena las etapas |
+| CAL-03 | Media | El pipeline declara permisos mínimos |
+| CAL-04 | Media | Monitoreo configurado (métricas, probes, dashboard) |
+| CAL-05 | Baja | Existe guía de contribución y Dependabot |
+| GH-MAIN-01 / GH-DEV-01 | Crítica | `main` y `develop` tienen protección de rama |
+| GH-*-02..04 | Alta/Media | Exigen PR con revisión, checks del pipeline y prohíben force push (requiere `AUDIT_TOKEN`) |
+
+Se puede ejecutar a mano: `scripts/auditoria-cumplimiento.sh` (agrega `--sin-github` para omitir la consulta a GitHub).
+
+### Configuración necesaria (una sola vez)
+
+1. **Protección de ramas** (requiere ser administrador del repositorio): `scripts/aplicar-proteccion-ramas.sh --dry-run` muestra las reglas; sin `--dry-run` las aplica a `main` y `develop`. Hacerlo **antes** de abrir el pull request: la auditoría falla mientras las ramas estén sin protección.
+2. **SonarQube Cloud**: iniciar sesión en [sonarcloud.io](https://sonarcloud.io) con GitHub, importar el repositorio, desactivar *Automatic Analysis* (el análisis lo hace el pipeline) y guardar el token como secret `SONAR_TOKEN`. Si el proyecto o la organización tienen otro nombre, definir las variables del repositorio `SONAR_ORGANIZATION` y `SONAR_PROJECT_KEY`.
+3. **(Opcional) `AUDIT_TOKEN`**: token fine-grained con permiso *Administration: read* para auditar también el detalle de las reglas de protección.
+
+## 7. El pipeline se detiene ante fallas críticas (IE6)
+
+Barreras automáticas:
+
+| Falla | Barrera | Resultado |
+|-------|---------|-----------|
+| Cobertura bajo 80 % | JaCoCo `check` | `pruebas` falla; no hay imagen ni despliegue |
+| Quality Gate de Sonar en rojo | `sonar:sonar` con `qualitygate.wait=true` | `pruebas` falla |
+| Vulnerabilidad alta o crítica | Snyk con `--severity-threshold` | `seguridad` o `imagen` fallan |
+| Política incumplida (p. ej. contenedor como root, secreto en el código, rama sin protección) | `auditoria-cumplimiento.sh` | `cumplimiento` falla |
+| Versión desplegada no sana | `verificar-slo.sh` + prueba de humo | Rollback automático y el job termina en rojo |
+
+Como `imagen` depende de `pruebas`, `seguridad` y `cumplimiento`, **ninguna falla llega a producción**.
+
+### Cómo demostrarlo
+
+En *Actions › EcoMarket CI/CD › Run workflow* (rama `main` o cualquier otra), el campo **demo_falla** inyecta una falla **solo en el runner** (el repositorio no cambia) y no permite construir ni publicar imágenes:
+
+| `demo_falla` | Qué se inyecta | Job que debe fallar |
+|--------------|----------------|---------------------|
+| `cobertura` | Se eliminan las pruebas del runner | `Pruebas unitarias, integración y cobertura` |
+| `vulnerabilidad` | Se agrega `log4j-core 2.14.1` (CVE-2021-44228) | `Análisis de seguridad (Snyk)` |
+| `auditoria` | El Dockerfile pasa a `USER root` | `Auditoría de cumplimiento y políticas` |
+| *(casilla `simular_fallo`)* | Se despliega una imagen inexistente | Rollback automático en producción |
+
+En los tres primeros casos los jobs siguientes (`imagen` y los despliegues) quedan omitidos.
+
+### Evidencias
+
+Completar con los enlaces de las ejecuciones reales:
+
+| Demostración | Enlace | Resultado esperado |
+|--------------|--------|--------------------|
+| `demo_falla = cobertura` | _[enlace]_ | Job de pruebas en rojo, imagen omitida |
+| `demo_falla = vulnerabilidad` | _[enlace]_ | Job de seguridad en rojo, imagen omitida |
+| `demo_falla = auditoria` | _[enlace]_ | Job de cumplimiento en rojo, imagen omitida |
+| Rollback por `simular_fallo` | _[enlace]_ | Producción vuelve a la versión anterior |
+| Despliegue exitoso con reporte de observabilidad | _[enlace]_ | Summary con métricas y artefacto `observabilidad-*` |
+| Dashboard de Grafana (capturas) | `docs/evidencias/` | Disponibilidad, errores, CPU/memoria, CI/CD, logs |
+| Protección de ramas (captura de *Settings › Branches*) | `docs/evidencias/` | Reglas activas en `main` y `develop` |
+| SonarQube Cloud (captura del Quality Gate) | `docs/evidencias/` | Gate aprobado |
+
+## 8. Limitaciones conocidas
+
+- El clúster de producción es **kind efímero dentro del runner**: simula un entorno cloud, pero desaparece al terminar el job. Por eso el dashboard "en vivo" se ve con `scripts/observabilidad-local.sh` y, para cada ejecución del pipeline, queda el reporte y el JSON como artefacto. Los manifiestos de `k8s/` son los mismos que se usarían en un clúster cloud real.
+- Prometheus, Loki y Grafana guardan sus datos en `emptyDir` (retención de 2 días): no sobreviven a un reinicio del pod.
+- No hay Alertmanager: las alertas no envían correos ni mensajes.
+- El Pushgateway conserva solo el último valor de cada métrica del pipeline; no hay histórico entre ejecuciones.
+- Alloy envía a Loki los logs de todos los pods del namespace `ecomarket`, incluido MySQL.
+- La configuración de Alloy, Loki y Grafana fue validada solo en forma estática (renderizado de Kustomize y pruebas de los scripts contra servidores simulados); su funcionamiento real se comprueba en la primera ejecución del pipeline o con el script local.
+
+## 9. Uso de inteligencia artificial
+
+Declaración exigida por la pauta (revisar y completar por el equipo):
+
+- **Herramienta:** Claude Code (Anthropic, modelo Claude Sonnet 5.5).
+- **Cómo se aplicó:** generación de borradores de manifiestos de Kubernetes, configuración de Prometheus/Loki/Alloy/Grafana, el JSON del dashboard, los scripts de `scripts/`, las pruebas `ObservabilidadIT` y el borrador de este documento; también depuración de errores durante la implementación.
+- **Validación:** _[el equipo indica qué revisó, qué ejecutó y qué modificó]_.
+- Las justificaciones técnicas, las conclusiones y las reflexiones individuales **no** fueron redactadas con IA.
+
+## 10. Conclusiones
+
+> Cada integrante debe redactar su reflexión personal **sin apoyo de IA**, explicando su aprendizaje y su contribución al proyecto.
+
+### Reflexión de _[integrante 1]_
+
+_[por completar]_
+
+### Reflexión de _[integrante 2]_
+
+_[por completar]_
+
+### Conclusiones del equipo
+
+_[por completar]_

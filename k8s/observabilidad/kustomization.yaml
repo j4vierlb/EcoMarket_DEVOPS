@@ -1,0 +1,21 @@
+# Stack de observabilidad de EcoMarket (namespace "monitoreo").
+# Orden de uso: kubectl apply -f namespace.yaml → crear Secret grafana-admin → kubectl apply -k .
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - prometheus.yaml
+  - pushgateway.yaml
+  - loki.yaml
+  - alloy.yaml
+  - grafana.yaml
+
+# El dashboard vive como archivo JSON versionado y se publica como ConfigMap que Grafana monta
+configMapGenerator:
+  - name: grafana-dashboards
+    namespace: monitoreo
+    files:
+      - dashboards/ecomarket.json
+generatorOptions:
+  disableNameSuffixHash: true

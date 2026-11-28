@@ -70,17 +70,21 @@ Ejemplos:
 
 ## Pipeline CI/CD (GitHub Actions)
 
-El pipeline está en [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) y automatiza todo el ciclo de vida del microservicio: pruebas → seguridad → imagen → despliegue. Cada etapa depende de la anterior, así que **si una etapa falla, las siguientes no se ejecutan** y no se publica ni se despliega nada.
+El pipeline está en [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) y automatiza todo el ciclo de vida del microservicio: pruebas → seguridad → cumplimiento → imagen → despliegue con monitoreo. Cada etapa depende de la anterior, así que **si una etapa falla, las siguientes no se ejecutan** y no se publica ni se despliega nada.
 
 ```mermaid
 flowchart LR
     A[Push / Pull Request] --> B[1. Pruebas<br/>unitarias + integración<br/>cobertura ≥ 80 %]
     A --> C[2. Seguridad<br/>Snyk Open Source<br/>+ Snyk Code]
+    A --> K[2b. Cumplimiento<br/>auditoría de políticas<br/>+ protección de ramas]
     B --> D[3. Imagen Docker<br/>build + prueba de humo<br/>+ Snyk Container]
     C --> D
+    K --> D
     D -->|push a develop| E[4a. Staging<br/>Docker Compose]
-    D -->|push a main| F[4b. Producción<br/>Kubernetes kind]
+    D -->|push a main| F[4b. Producción<br/>Kubernetes kind<br/>+ Prometheus, Loki, Grafana]
 ```
+
+La observabilidad, el dashboard, las políticas de cumplimiento y las demostraciones de que el pipeline se detiene ante una falla crítica están documentados en **[docs/observabilidad-y-cumplimiento.md](docs/observabilidad-y-cumplimiento.md)**.
 
 ### Cuándo se ejecuta cada etapa
 
@@ -88,7 +92,9 @@ flowchart LR
 |--------|:-:|:-:|:-:|:-:|------------|
 | Pull request hacia `develop` o `main` | Sí | Sí | Sí | — | — |
 | Push (merge) a `develop` | Sí | Sí | Sí | Sí | Staging (Docker Compose) |
-| Push (merge) a `main` | Sí | Sí | Sí | Sí | Producción (Kubernetes) |
+| Push (merge) a `main` | Sí | Sí | Sí | Sí | Producción (Kubernetes + monitoreo) |
+
+En todos los casos se ejecuta además la etapa de **cumplimiento** (auditoría de políticas), de la que depende la construcción de la imagen.
 
 ### Etapas
 
@@ -150,7 +156,9 @@ Cada cambio puede seguirse desde el commit hasta el despliegue:
 | Secret `SNYK_TOKEN` (también) | *Settings › Secrets and variables › Dependabot* | Que los PRs de Dependabot también pasen el análisis |
 | Snyk Code activado | app.snyk.io › *Settings › Snyk Code* | Análisis estático del código |
 | Dependabot alerts y security updates | *Settings › Advanced Security* | Alertas de dependencias vulnerables |
-| Reglas de protección de `main` y `develop` | *Settings › Branches* | Exigir que el pipeline pase antes de hacer merge |
+| Reglas de protección de `main` y `develop` | `scripts/aplicar-proteccion-ramas.sh` (o *Settings › Branches*) | Exigir PR, revisión y que el pipeline pase antes de hacer merge |
+| Secret `SONAR_TOKEN` | *Settings › Secrets and variables › Actions* | Quality Gate de SonarQube Cloud (sin él, el paso se omite con una advertencia) |
+| Secret `AUDIT_TOKEN` (opcional) | *Settings › Secrets and variables › Actions* | Que la auditoría revise también el detalle de la protección de ramas |
 
 ---
 
@@ -170,6 +178,8 @@ Cada cambio puede seguirse desde el commit hasta el despliegue:
 | Orquestación | Kubernetes (kind), HPA, PodDisruptionBudget, NetworkPolicy |
 | CI/CD | GitHub Actions, GitHub Container Registry |
 | Seguridad del pipeline | Snyk (Open Source, Code, Container), Dependabot |
+| Observabilidad | Micrometer + Prometheus (métricas y alertas), Pushgateway (métricas del pipeline), Loki + Alloy (logs), Grafana (dashboard) |
+| Cumplimiento | Auditoría automatizada (`scripts/auditoria-cumplimiento.sh`), SonarQube Cloud, protección de ramas |
 
 ---
 
@@ -241,7 +251,9 @@ Controller (REST)  →  Service (lógica de negocio)  →  Repository (acceso a 
 ├── docker-compose.yml        # Staging: API x2 + MySQL + nginx
 ├── docker/nginx/nginx.conf   # Balanceador de carga
 ├── k8s/                      # Manifiestos de Kubernetes (producción)
-├── scripts/smoke-test.sh     # Prueba de humo post-despliegue
+│   └── observabilidad/       # Prometheus, Loki, Alloy, Grafana y el dashboard de EcoMarket
+├── docs/observabilidad-y-cumplimiento.md   # Documentación de monitoreo, dashboard y políticas
+├── scripts/                  # Prueba de humo, auditoría de cumplimiento, puerta de calidad, métricas del pipeline
 └── src/
     ├── main/java/com/grupo3/EcoMarket/
     │   ├── config/           # CORS y PasswordEncoder
