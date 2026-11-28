@@ -1,10 +1,11 @@
 name: EcoMarket CI/CD
 
-# Flujo: pruebas → seguridad → imagen → despliegue
+# Flujo: pruebas + calidad → seguridad → cumplimiento → imagen → despliegue + monitoreo
 #   - Pull requests hacia develop/main: pruebas, seguridad e imagen (sin publicar ni desplegar)
 #   - Push a develop: además publica la imagen y la despliega en staging (Docker Compose)
 #   - Push a main:    además publica la imagen y la despliega en producción (Kubernetes)
 #   - Ejecución manual: igual que un push a la rama elegida; en main permite simular un fallo
+#     de despliegue (rollback) o inyectar una falla de demostración que debe detener el pipeline
 on:
   push:
     branches: [develop, main]
@@ -16,6 +17,11 @@ on:
         description: "Solo en main: desplegar una versión defectuosa para demostrar el rollback automático"
         type: boolean
         default: false
+      demo_falla:
+        description: "Demostración: inyecta una falla en el runner (el repositorio no se modifica) para comprobar que el pipeline se detiene. No publica ni despliega nada."
+        type: choice
+        default: ninguna
+        options: [ninguna, cobertura, vulnerabilidad, auditoria]
 
 # Si llega un commit nuevo a la misma rama, se cancela la ejecución anterior
 concurrency:
@@ -33,9 +39,17 @@ jobs:
   pruebas:
     name: Pruebas unitarias, integración y cobertura
     runs-on: ubuntu-latest
+    # Se publican para el dashboard: el job de producción las envía a Prometheus
+    outputs:
+      cobertura: ${{ steps.metricas.outputs.cobertura }}
+      unitarias: ${{ steps.metricas.outputs.unitarias }}
+      integracion: ${{ steps.metricas.outputs.integracion }}
+      fallidas: ${{ steps.metricas.outputs.fallidas }}
     steps:
       - name: Descargar código
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # SonarQube necesita el historial para atribuir líneas nuevas
 
       - name: Configurar JDK 17
         uses: actions/setup-java@v6
@@ -44,10 +58,67 @@ jobs:
           java-version: '17'
           cache: maven
 
+      # Demostración (solo ejecución manual): sin pruebas la cobertura cae bajo el 80 % y JaCoCo detiene el pipeline
+      - name: Inyectar falla de demostración (cobertura baja)
+        if: inputs.demo_falla == 'cobertura'
+        run: |
+          echo "::warning title=Falla de demostración::Se eliminan las pruebas en este runner para que la cobertura caiga bajo el 80 %"
+          rm -rf src/test/java/com/grupo3/EcoMarket/service src/test/java/com/grupo3/EcoMarket/controller
+
       # verify ejecuta: pruebas unitarias (Surefire) → pruebas de integración (Failsafe)
       # → reporte JaCoCo → control de cobertura mínima (falla si es < 80 %)
       - name: Ejecutar pruebas y control de cobertura
         run: ./mvnw -B verify
+
+      # Puerta de calidad: SonarQube Cloud analiza bugs, vulnerabilidades, duplicación y cobertura.
+      # Si el Quality Gate no se cumple, este paso falla y el pipeline se detiene.
+      # Se activa al agregar el secret SONAR_TOKEN (los PR de Dependabot y de forks no reciben secrets).
+      - name: Análisis de calidad (SonarQube Cloud)
+        id: sonar
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION || github.repository_owner }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY || format('{0}_{1}', github.repository_owner, github.event.repository.name) }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::warning title=SonarQube Cloud sin configurar::Agrega el secret SONAR_TOKEN para activar el Quality Gate"
+            echo "estado=omitido" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ./mvnw -B org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+            -Dsonar.host.url=https://sonarcloud.io \
+            -Dsonar.organization="$SONAR_ORGANIZATION" \
+            -Dsonar.projectKey="$SONAR_PROJECT_KEY" \
+            -Dsonar.qualitygate.wait=true
+          echo "estado=aprobado" >> "$GITHUB_OUTPUT"
+
+      - name: Calcular métricas de calidad
+        id: metricas
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import csv, glob, os
+          import xml.etree.ElementTree as ET
+          def contar(carpeta):
+              total = fallidas = 0
+              for archivo in glob.glob(f"target/{carpeta}/TEST-*.xml"):
+                  r = ET.parse(archivo).getroot()
+                  total += int(r.get("tests", 0))
+                  fallidas += int(r.get("failures", 0)) + int(r.get("errors", 0))
+              return total, fallidas
+          unitarias, f1 = contar("surefire-reports")
+          integracion, f2 = contar("failsafe-reports")
+          cobertura = ""
+          if os.path.exists("target/site/jacoco/jacoco.csv"):
+              filas = list(csv.DictReader(open("target/site/jacoco/jacoco.csv")))
+              cub = sum(int(x["LINE_COVERED"]) for x in filas)
+              fal = sum(int(x["LINE_MISSED"]) for x in filas)
+              cobertura = f"{cub / (cub + fal):.4f}"
+          print(f"unitarias={unitarias}")
+          print(f"integracion={integracion}")
+          print(f"fallidas={f1 + f2}")
+          print(f"cobertura={cobertura}")
+          PY
 
       - name: Resumen de pruebas y cobertura
         if: always()
@@ -110,7 +181,15 @@ jobs:
           fi
 
       - name: Instalar Snyk CLI
-        uses: snyk/actions/setup@v1
+        uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04  # v1
+
+      # Demostración (solo ejecución manual): una dependencia con una vulnerabilidad crítica conocida (Log4Shell)
+      - name: Inyectar falla de demostración (dependencia vulnerable)
+        if: inputs.demo_falla == 'vulnerabilidad'
+        run: |
+          echo "::warning title=Falla de demostración::Se agrega log4j-core 2.14.1 (CVE-2021-44228) en este runner"
+          sed -i 's#</dependencies>#<dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-core</artifactId><version>2.14.1</version></dependency></dependencies>#' pom.xml
+          grep -c 'log4j-core' pom.xml
 
       # Bloqueo: si hay vulnerabilidades de severidad alta o crítica en las dependencias, el pipeline se detiene
       - name: Escanear dependencias (Snyk Open Source)
@@ -155,10 +234,47 @@ jobs:
             echo "| Código fuente (Snyk Code) | ${{ steps.codigo.outcome || 'no ejecutado' }} | severidad alta |"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # ---------------------------------------------------------------- 2b. Cumplimiento
+  cumplimiento:
+    name: Auditoría de cumplimiento y políticas
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      # AUDIT_TOKEN (opcional): token con lectura de administración; permite auditar también el detalle de las
+      # reglas de protección de ramas. Sin él, se audita que main y develop estén protegidas.
+      GH_TOKEN: ${{ secrets.AUDIT_TOKEN || github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      # Demostración (solo ejecución manual): el contenedor pasa a ejecutarse como root, lo que la política prohíbe
+      - name: Inyectar falla de demostración (contenedor como root)
+        if: inputs.demo_falla == 'auditoria'
+        run: |
+          echo "::warning title=Falla de demostración::Se cambia USER 10001 por USER root en el Dockerfile de este runner"
+          sed -i 's/^USER 10001/USER root/' Dockerfile
+
+      # Bloqueo: si falla un control crítico o alto (código 1), el pipeline se detiene
+      - name: Auditar políticas de seguridad, calidad y protección de ramas
+        run: scripts/auditoria-cumplimiento.sh --informe auditoria-cumplimiento.md
+
+      - name: Guardar informe de auditoría
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: auditoria-cumplimiento-${{ github.sha }}
+          path: auditoria-cumplimiento.md
+          retention-days: 30
+          if-no-files-found: ignore
+
   # ---------------------------------------------------------------- 3. Imagen
   imagen:
     name: Construir, probar y escanear imagen Docker
-    needs: [pruebas, seguridad]   # no se construye nada si fallan las pruebas o la seguridad
+    needs: [pruebas, seguridad, cumplimiento]   # no se construye nada si falla una prueba, el análisis de seguridad o la auditoría
+    # Las ejecuciones de demostración nunca construyen ni publican imágenes (el código fue alterado en el runner)
+    if: ${{ inputs.demo_falla == '' || inputs.demo_falla == 'ninguna' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -176,13 +292,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Configurar Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
 
       # Etiquetas para trazabilidad: sha-<commit>, nombre de la rama y "latest" solo en main.
       # También agrega etiquetas OCI con el commit, la fecha y la URL del repositorio.
       - name: Calcular etiquetas y metadatos
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6
         with:
           images: ${{ env.IMAGEN }}
           tags: |
@@ -192,7 +308,7 @@ jobs:
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
 
       - name: Construir imagen
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
         with:
           context: .
           load: true
@@ -219,7 +335,7 @@ jobs:
 
       # Bloqueo: vulnerabilidades críticas en la imagen (sistema base + librerías) detienen el pipeline
       - name: Instalar Snyk CLI
-        uses: snyk/actions/setup@v1
+        uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04  # v1
 
       - name: Escanear imagen (Snyk Container)
         id: escaneo
@@ -237,7 +353,7 @@ jobs:
       # Solo se publica la imagen exacta que pasó las pruebas y el escaneo, y solo en push a develop/main
       - name: Iniciar sesión en GitHub Container Registry
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -257,7 +373,7 @@ jobs:
       # SBOM: inventario de todos los componentes de la imagen (sistema, JRE y librerías)
       - name: Generar SBOM de la imagen
         if: github.event_name != 'pull_request'
-        uses: anchore/sbom-action@v0.24.3
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
         with:
           image: ${{ steps.publicar.outputs.imagen }}
           format: spdx-json
@@ -318,7 +434,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Iniciar sesión en GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -377,9 +493,10 @@ jobs:
   # (etiqueta "produccion"), se actualiza a la nueva sin cortes y, si falla, vuelve atrás solo.
   despliegue-produccion:
     name: Desplegar en producción (Kubernetes)
-    needs: imagen
+    needs: [pruebas, imagen]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment:
       name: production
     permissions:
@@ -393,7 +510,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Iniciar sesión en GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -401,7 +518,7 @@ jobs:
 
       # Clúster Kubernetes efímero que simula el entorno cloud de producción
       - name: Crear clúster Kubernetes (kind)
-        uses: helm/kind-action@v1.15.1
+        uses: helm/kind-action@1544676c07bb3570fcb70166beaa07c4528fd4aa  # v1.15.1
         with:
           cluster_name: ecomarket
 
@@ -423,6 +540,22 @@ jobs:
             --from-literal=DB_USER=ecomarket \
             --from-literal=DB_PASSWORD="$DB_PASSWORD" \
             --from-literal=DB_ROOT_PASSWORD="$DB_ROOT_PASSWORD"
+
+      # Observabilidad automatizada: Prometheus (métricas y alertas), Pushgateway (métricas del pipeline),
+      # Loki + Alloy (logs) y Grafana con el dashboard ya cargado. Se despliega ANTES que la API para que
+      # Prometheus la descubra desde el primer pod gracias a la anotación prometheus.io/scrape.
+      - name: Desplegar stack de observabilidad (Prometheus, Loki, Grafana)
+        run: |
+          kubectl apply -f k8s/observabilidad/namespace.yaml
+          GRAFANA_PASS=$(openssl rand -hex 12)
+          echo "::add-mask::$GRAFANA_PASS"
+          echo "GRAFANA_PASS=$GRAFANA_PASS" >> "$GITHUB_ENV"
+          kubectl -n monitoreo create secret generic grafana-admin \
+            --from-literal=usuario=admin --from-literal=clave="$GRAFANA_PASS"
+          kubectl apply -k k8s/observabilidad
+          for d in prometheus pushgateway loki alloy grafana; do
+            kubectl -n monitoreo rollout status deployment/$d --timeout=240s
+          done
 
       # Estado inicial: la versión que estaba en producción antes de este despliegue
       - name: Restaurar la versión actual de producción
@@ -457,6 +590,7 @@ jobs:
           fi
           sed -i "s|newName: ecomarket|newName: ${IMAGEN}|; s|newTag: local|newTag: ${TAG}|" k8s/kustomization.yaml
           kubectl kustomize k8s | grep "image:"
+          echo "INICIO_DESPLIEGUE=$(date +%s)" >> "$GITHUB_ENV"   # métrica: tiempo de despliegue
           kubectl apply -k k8s
           # Trazabilidad: el historial de despliegues registra el commit y la ejecución del pipeline
           kubectl -n ecomarket annotate deployment/ecomarket --overwrite \
@@ -471,6 +605,16 @@ jobs:
           kubectl -n ecomarket rollout status deployment/ecomarket --timeout=240s
           kubectl -n ecomarket port-forward svc/ecomarket 8080:80 >/dev/null 2>&1 &
           scripts/smoke-test.sh http://localhost:8080
+          # Decisión basada en monitoreo: Prometheus debe ver todas las réplicas y ninguna respuesta 5xx.
+          # Si no, este paso falla y el siguiente revierte el despliegue.
+          kubectl -n monitoreo port-forward svc/prometheus 9090:9090 >/dev/null 2>&1 &
+          sleep 3
+          scripts/verificar-slo.sh http://localhost:9090 2 150
+          pkill -f "port-forward" || true
+
+      - name: Medir tiempo de despliegue
+        if: steps.verificar.outcome == 'success'
+        run: echo "DEPLOY_SECONDS=$(( $(date +%s) - INICIO_DESPLIEGUE ))" >> "$GITHUB_ENV"
 
       - name: Rollback automático
         id: rollback
@@ -523,6 +667,50 @@ jobs:
             echo "::warning title=Autoescalado::El HPA no alcanzó a escalar durante la prueba"
           fi
 
+      # Dashboard integrado al CI/CD: el pipeline publica sus métricas (tiempo de despliegue, cobertura, pruebas)
+      # y se verifica que Prometheus, Loki y Grafana quedaron operativos. El reporte se guarda como artefacto.
+      - name: Publicar métricas del pipeline y generar reporte de observabilidad
+        if: steps.verificar.outcome == 'success'
+        env:
+          COBERTURA: ${{ needs.pruebas.outputs.cobertura }}
+          TESTS_UNITARIAS: ${{ needs.pruebas.outputs.unitarias }}
+          TESTS_INTEGRACION: ${{ needs.pruebas.outputs.integracion }}
+          TESTS_FALLIDAS: ${{ needs.pruebas.outputs.fallidas }}
+          COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          AUTOR: ${{ github.actor }}
+        run: |
+          kubectl -n monitoreo port-forward svc/pushgateway 9091:9091 >/dev/null 2>&1 &
+          kubectl -n monitoreo port-forward svc/prometheus 9090:9090 >/dev/null 2>&1 &
+          kubectl -n monitoreo port-forward svc/grafana 3000:3000 >/dev/null 2>&1 &
+          kubectl -n monitoreo port-forward svc/loki 3100:3100 >/dev/null 2>&1 &
+          sleep 5
+          PIPELINE_OK=1 IMAGEN="$IMAGEN_DESPLIEGUE" COMMIT="${COMMIT::7}" \
+            scripts/publicar-metricas-ci.sh http://localhost:9091 produccion
+          sleep 25   # Prometheus recoge las métricas publicadas en su próximo ciclo (cada 15 s)
+          scripts/reporte-observabilidad.sh http://localhost:9090 http://localhost:3000 http://localhost:3100 observabilidad > /dev/null
+          cat observabilidad/resumen.md >> "$GITHUB_STEP_SUMMARY"
+          pkill -f "port-forward" || true
+
+      - name: Publicar resultado fallido del pipeline
+        if: failure() && steps.verificar.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          kubectl -n monitoreo port-forward svc/pushgateway 9091:9091 >/dev/null 2>&1 &
+          sleep 3
+          PIPELINE_OK=0 IMAGEN="$IMAGEN_DESPLIEGUE" COMMIT="${GITHUB_SHA::7}" RUN_ID="$GITHUB_RUN_ID" AUTOR="$GITHUB_ACTOR" \
+            scripts/publicar-metricas-ci.sh http://localhost:9091 produccion
+          pkill -f "port-forward" || true
+
+      - name: Guardar reporte de observabilidad
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: observabilidad-${{ github.sha }}
+          path: observabilidad/
+          retention-days: 30
+          if-no-files-found: ignore
+
       # Solo una versión verificada pasa a ser la referencia de producción para el próximo rollback
       - name: Marcar la versión como actual en producción
         if: steps.verificar.outcome == 'success'
@@ -544,6 +732,7 @@ jobs:
             echo "| Verificación | ${{ steps.verificar.outcome }} |"
             echo "| Rollback automático | ${{ steps.rollback.outcome == 'skipped' && 'no fue necesario' || steps.rollback.outcome }} |"
             echo "| Réplicas máximas bajo carga | ${{ steps.carga.outputs.maximo || '-' }} |"
+            echo "| Tiempo de despliegue | ${DEPLOY_SECONDS:-?} s |"
             if [ -f carga.md ]; then
               echo ""
               echo "### 📈 Autoescalado durante la prueba de carga"
@@ -553,6 +742,8 @@ jobs:
             echo "### Estado final del clúster"
             echo '```'
             kubectl -n ecomarket get deploy,statefulset,pods,svc,hpa,pdb
+            echo ""
+            kubectl -n monitoreo get deploy,pods
             echo ""
             kubectl -n ecomarket rollout history deployment/ecomarket
             echo '```'
@@ -564,3 +755,5 @@ jobs:
           kubectl -n ecomarket get events --sort-by=.lastTimestamp | tail -30
           kubectl -n ecomarket describe pods
           kubectl -n ecomarket logs -l app.kubernetes.io/name=ecomarket --all-containers --tail=100
+          kubectl -n monitoreo get pods
+          kubectl -n monitoreo logs -l app.kubernetes.io/name=prometheus --tail=40 || true

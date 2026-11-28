@@ -6,3 +6,5 @@ data:
   SPRING_PROFILES_ACTIVE: mysql
   DB_URL: jdbc:mysql://mysql:3306/ecomarket
   JAVA_OPTS: "-XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError"
+  # Logs en JSON (formato ECS): Loki puede filtrar por nivel (log.level), logger y mensaje
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
