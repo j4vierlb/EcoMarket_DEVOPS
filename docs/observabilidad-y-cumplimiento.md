@@ -214,7 +214,7 @@ En los tres primeros casos los jobs siguientes (`imagen` y los despliegues) qued
 | `demo_falla = cobertura` | [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195570564](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195570564) | Pruebas unitarias, integración y cobertura (JaCoCo bajo 80 %) |
 | `demo_falla = vulnerabilidad` | [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195674691](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195674691) | Análisis de seguridad (Snyk) |
 | `demo_falla = auditoria` | [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195846585](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195846585) | Auditoría de cumplimiento y políticas |
-| `simular_fallo` (rollback) | _[enlace pendiente]_ | Producción vuelve a la versión anterior |
+| `simular_fallo` (rollback) | [https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195998624](https://github.com/j4vierlb/EcoMarket_DEVOPS/actions/runs/46195998624) | Despliegue en producción: la versión defectuosa no pasa la verificación y se revierte a la versión `61acbf6`, que vuelve a responder (el job termina en rojo a propósito) |
 
 **Bloqueos reales durante el desarrollo** (no fueron simulados):
 
@@ -247,7 +247,7 @@ Dashboard de Grafana, recursos y sección del pipeline. **Nota:** en el entorno 
 
 ![Recursos y pipeline](evidencias/grafana-recursos-y-pipeline.png)
 
-**Pendientes por agregar:** captura de *Settings › Branches* (protección de ramas), del Quality Gate de Sonar aprobado, de las alertas de Prometheus y del panel de logs, además del enlace de la demostración de rollback.
+**Pendientes por agregar:** captura de *Settings › Branches* (protección de ramas), del Quality Gate de Sonar aprobado, de las alertas de Prometheus y del panel de logs.
 
 ## 8. Limitaciones conocidas
 
