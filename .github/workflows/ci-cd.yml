@@ -294,6 +294,11 @@ jobs:
       - name: Configurar Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
 
+      # Pruebas unitarias DENTRO de un contenedor: la etapa "pruebas" del Dockerfile ejecuta ./mvnw test con el
+      # mismo JDK y dependencias que usa la compilación. Si falla una prueba, el build falla y no se publica nada.
+      - name: Ejecutar pruebas unitarias dentro del contenedor
+        run: docker build --target pruebas --progress=plain .
+
       # Etiquetas para trazabilidad: sha-<commit>, nombre de la rama y "latest" solo en main.
       # También agrega etiquetas OCI con el commit, la fecha y la URL del repositorio.
       - name: Calcular etiquetas y metadatos
@@ -318,7 +323,9 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Probar que el contenedor arranca y queda saludable
+      # Salud + prueba de humo + PRUEBAS DE ACEPTACIÓN (historias de usuario completas). Es la puerta previa a
+      # publicar la imagen y a desplegar en producción: si una historia falla, el pipeline se detiene aquí.
+      - name: Probar el contenedor (salud, humo y pruebas de aceptación)
         run: |
           IMAGEN_LOCAL="${IMAGEN}:sha-${GITHUB_SHA::7}"
           docker run -d --name prueba -p 8080:8080 "$IMAGEN_LOCAL"
@@ -331,6 +338,7 @@ jobs:
           echo "Usuario del proceso: $(docker exec prueba id -u) (debe ser distinto de 0)"
           [ "$estado" = healthy ] && [ "$(docker exec prueba id -u)" != 0 ]
           scripts/smoke-test.sh http://localhost:8080
+          scripts/pruebas-aceptacion.sh http://localhost:8080
           docker rm -f prueba
 
       # Bloqueo: vulnerabilidades críticas en la imagen (sistema base + librerías) detienen el pipeline
@@ -369,6 +377,29 @@ jobs:
           echo "imagen=$IMAGEN_SHA" >> "$GITHUB_OUTPUT"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
           echo "sha256=${DIGEST#*@}" >> "$GITHUB_OUTPUT"
+
+      # Docker Hub: se publica la misma imagen que ya pasó pruebas, aceptación y escaneo (solo push a develop/main).
+      # Se activa al guardar los secrets DOCKERHUB_USERNAME y DOCKERHUB_TOKEN; sin ellos se omite con una advertencia.
+      - name: Publicar también en Docker Hub
+        if: github.event_name != 'pull_request'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::warning title=Docker Hub sin configurar::Agrega los secrets DOCKERHUB_USERNAME y DOCKERHUB_TOKEN para publicar en Docker Hub"
+            exit 0
+          fi
+          echo "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          DESTINO="docker.io/${DOCKERHUB_USERNAME}/ecomarket"
+          ORIGEN="${IMAGEN}:sha-${GITHUB_SHA::7}"
+          docker tag "$ORIGEN" "${DESTINO}:sha-${GITHUB_SHA::7}"
+          docker push "${DESTINO}:sha-${GITHUB_SHA::7}"
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            docker tag "$ORIGEN" "${DESTINO}:latest"
+            docker push "${DESTINO}:latest"
+          fi
+          echo "Imagen publicada en Docker Hub: ${DESTINO}:sha-${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # SBOM: inventario de todos los componentes de la imagen (sistema, JRE y librerías)
       - name: Generar SBOM de la imagen

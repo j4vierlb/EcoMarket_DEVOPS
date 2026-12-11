@@ -66,9 +66,16 @@ dockerfile_sin_root() {
 }
 
 dockerfile_base_fijada() {
-  # Ninguna instrucción FROM usa ":latest" ni queda sin etiqueta de versión
-  ! grep -E '^FROM[[:space:]]' Dockerfile | grep -qE ':latest([[:space:]]|$)' &&
-    ! grep -E '^FROM[[:space:]]+[^:[:space:]]+([[:space:]]|$)' Dockerfile | grep -q .
+  # Ninguna instrucción FROM usa ":latest" ni queda sin etiqueta de versión.
+  # "FROM <etapa>" (p. ej. "FROM build AS pruebas") referencia una etapa anterior del mismo Dockerfile, no una imagen.
+  ! awk '
+    tolower($1) == "from" {
+      imagen = $2
+      if (imagen == "--platform" || imagen ~ /^--/) imagen = $3
+      if (imagen in etapas) { if (tolower($(NF-1)) == "as") etapas[$NF] = 1; next }
+      if (imagen ~ /:latest$/ || imagen !~ /:/) { print "SIN_VERSION " imagen }
+      if (tolower($(NF-1)) == "as") etapas[$NF] = 1
+    }' Dockerfile | grep -q .
 }
 
 manifiestos_con_limites() {
