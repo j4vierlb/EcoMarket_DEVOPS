@@ -1,5 +1,7 @@
 # Guía de contribución y GitFlow
 
+Detalle de los modelos de ramificación, propósito de cada rama y flujos de feature y hotfix: [docs/ramificacion.md](docs/ramificacion.md).
+
 ## 1. Estrategia de ramificación
 
 Este proyecto utiliza GitFlow como modelo de trabajo colaborativo.
