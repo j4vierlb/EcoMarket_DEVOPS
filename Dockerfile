@@ -21,6 +21,12 @@ RUN jlink \
       --strip-debug --no-man-pages --no-header-files --compress=2 \
       --output /opt/jre
 
+# ---------- Etapa de pruebas (solo se construye con: docker build --target pruebas .) ----------
+# Ejecuta las pruebas unitarias DENTRO de un contenedor, con el mismo JDK y dependencias que la compilación.
+# No forma parte de la imagen final: la etapa 2 no depende de ella, así que BuildKit la omite al construir la imagen.
+FROM build AS pruebas
+RUN ./mvnw -B test
+
 # ---------- Etapa 2: ejecución ----------
 FROM ubuntu:noble
 WORKDIR /app

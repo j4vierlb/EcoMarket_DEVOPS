@@ -26,6 +26,8 @@ Este enfoque cumple con la evaluación de DevOps, ya que demuestra control de ve
 
 ---
 
+Documentación completa de los modelos de ramificación (Git Flow, GitHub Flow y trunk-based), el propósito de cada rama, el flujo de *feature* y de *hotfix* con sus comandos y las convenciones: **[docs/ramificacion.md](docs/ramificacion.md)**.
+
 ## Flujo de trabajo del equipo
 
 1. Crear una rama `feature/<nombre>` desde `develop`.
@@ -97,6 +99,8 @@ La observabilidad, el dashboard, las políticas de cumplimiento y las demostraci
 En todos los casos se ejecuta además la etapa de **cumplimiento** (auditoría de políticas), de la que depende la construcción de la imagen.
 
 ### Etapas
+
+> **Evaluación final transversal:** las pruebas unitarias también se ejecutan **dentro de un contenedor** (`docker build --target pruebas .`, etapa `pruebas` del Dockerfile) y las **pruebas de aceptación** ([`scripts/pruebas-aceptacion.sh`](scripts/pruebas-aceptacion.sh), 18 verificaciones de historias de usuario) deben pasar antes de publicar la imagen y de desplegar. La imagen también se publica en Docker Hub cuando existen los secrets `DOCKERHUB_USERNAME` y `DOCKERHUB_TOKEN`. La aprobación manual de los despliegues a producción se configura con [`scripts/proteger-entornos.sh`](scripts/proteger-entornos.sh).
 
 **1. Pruebas (IE2)** — `./mvnw verify`
 - **Pruebas unitarias** (JUnit 5 + Mockito, archivos `*Test.java`): prueban la lógica de los servicios aislada de la base de datos.
